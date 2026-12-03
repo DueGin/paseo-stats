@@ -34,7 +34,7 @@ Costs are estimates. When a log records its own cost (Pi and Oh My Pi), that val
 
 ## Settings
 
-- Fetch public prices: downloads the LiteLLM price list from GitHub at most once a day and caches it. Turn it off to stay offline. No usage data leaves the machine.
+- Fetch public prices: downloads the LiteLLM price list from GitHub at most once a day and caches it. Turn it off to stop price downloads; the release check under Network access still runs when you open the screen. No usage data leaves the machine.
 - Custom prices: USD per million tokens for input, output, cache read and cache write. Use them for relay or private model names, or to match your actual billing.
 - Update automatically: checks the plugin's GitHub releases every 6 hours and installs a new version through `paseo plugin update`. The plugin reloads; the daemon keeps running. Off by default.
 
