@@ -208,16 +208,38 @@ export async function indexKimi(
   return sessions;
 }
 
+// <root>/<dsh session id>.json. DeepSeek Harness keeps one projection cache
+// file per session, keyed by its own session id. The file is rewritten in
+// place, so the collector re-reads it instead of tailing it.
+export async function indexDsh(
+  roots: readonly string[],
+): Promise<Map<string, SessionFile[]>> {
+  const sessions = new Map<string, SessionFile[]>();
+  for (const root of roots) {
+    for (const entry of await list(root)) {
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      const session = entry.name.slice(0, -".json".length);
+      push(sessions, session, {
+        path: join(root, entry.name),
+        session,
+        native: false,
+      });
+    }
+  }
+  return sessions;
+}
+
 export async function buildSessionIndex(
   roots: LogRoots,
   codexMetaCache: Record<string, CodexThreadMeta>,
 ): Promise<SessionIndex> {
-  const [claude, codex, pi, omp, kimi] = await Promise.all([
+  const [claude, codex, pi, omp, kimi, dsh] = await Promise.all([
     indexClaude(roots.claude),
     indexCodex(roots.codex, codexMetaCache),
     indexPi(roots.pi),
     indexPi(roots.omp),
     indexKimi(roots.kimi),
+    indexDsh(roots.dsh),
   ]);
   const byProvider: Record<LogProvider, Map<string, SessionFile[]>> = {
     claude,
@@ -225,6 +247,7 @@ export async function buildSessionIndex(
     pi,
     omp,
     kimi,
+    dsh,
   };
   return {
     find: (provider, sessionId) => byProvider[provider].get(sessionId) ?? [],

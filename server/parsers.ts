@@ -1,4 +1,4 @@
-import type { LogProvider } from "./paths.ts";
+import type { LineLogProvider } from "./paths.ts";
 import type { UsageEvent } from "./types.ts";
 
 export type ParsedUsage = Omit<UsageEvent, "agentId">;
@@ -209,7 +209,7 @@ export const kimiParser: LogParser = {
   },
 };
 
-export const PARSERS: Record<LogProvider, LogParser> = {
+export const PARSERS: Record<LineLogProvider, LogParser> = {
   claude: claudeParser,
   codex: codexParser,
   pi: piParser,

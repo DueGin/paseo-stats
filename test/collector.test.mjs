@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Collector } from "../server/collector.ts";
@@ -110,6 +116,7 @@ function setup() {
     pi: [join(root, "pi/sessions")],
     omp: [join(root, "omp/sessions")],
     kimi: [join(root, "kimi/sessions")],
+    dsh: [],
   };
   return { root, roots, piFile, dataDir: join(root, "data") };
 }
@@ -206,4 +213,155 @@ test("collector reads appended lines once and waits for partial lines", async ()
   reopened.state.files = {};
   await again.sync(paseo);
   assert.equal(reopened.events.length, before + 1);
+});
+
+const DSH_SESSION = "843b3dd3-933b-40f0-b1e2-a1dd2b128f53";
+const DSH_PROMPT_AT = Date.parse("2026-12-11T09:53:06.988Z");
+
+function dshProjection({
+  input,
+  output,
+  cacheRead,
+  cacheWrite,
+  promptAt = DSH_PROMPT_AT,
+}) {
+  return JSON.stringify({
+    version: 7,
+    record: {
+      rows: {
+        tokenUsage: {
+          ver: 2,
+          seq: 1,
+          val: {
+            totals: {
+              uncachedInputTokens: input,
+              outputTokens: output,
+              cacheReadTokens: cacheRead,
+              cacheWriteTokens: cacheWrite,
+            },
+          },
+        },
+        sessionListMetadata: {
+          ver: 1,
+          seq: 1,
+          val: { lastPromptAt: promptAt },
+        },
+        modelSelection: {
+          ver: 3,
+          seq: 1,
+          val: {
+            lastUsed: {
+              provider: "magpie",
+              model: "auto/deepseek-v4.1-flash",
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+const dshPaseo = {
+  agents: {
+    list: async () => ({
+      entries: [
+        {
+          agent: {
+            id: "dsh-agent",
+            provider: "dsh-pi",
+            cwd: "/repo/a",
+            title: "dsh",
+            model: null,
+            createdAt: "2026-12-11T00:00:00.000Z",
+            labels: {},
+            persistence: {
+              provider: "dsh-pi",
+              sessionId: `plugin:${JSON.stringify({
+                version: 1,
+                data: { dshSessionId: DSH_SESSION },
+              })}`,
+            },
+          },
+          project: {
+            projectKey: "prj_a",
+            projectName: "alpha",
+            checkout: {
+              cwd: "/repo/a",
+              mainRepoRoot: null,
+              worktreeRoot: "/repo/a",
+            },
+          },
+        },
+      ],
+      pageInfo: { hasMore: false, nextCursor: null },
+    }),
+  },
+  providers: {
+    snapshot: async () => ({
+      entries: [{ provider: "dsh-pi", label: "DeepSeek Harness" }],
+    }),
+  },
+};
+
+test("collector reads DSH projections and records only new usage", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-stats-dsh-"));
+  const dir = join(root, "dsh/storages/session_projcache/sessions");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${DSH_SESSION}.json`);
+  writeFileSync(
+    file,
+    dshProjection({ input: 100, output: 20, cacheRead: 300, cacheWrite: 0 }),
+  );
+
+  const store = await UsageStore.open(join(root, "data"));
+  const roots = {
+    claude: [],
+    codex: [],
+    pi: [],
+    omp: [],
+    kimi: [],
+    dsh: [dir],
+  };
+  const collector = new Collector(store, roots);
+  await collector.sync(dshPaseo);
+  assert.equal(collector.lastError, null);
+  assert.equal(store.events.length, 1);
+
+  const first = store.events[0];
+  assert.equal(first.agentId, "dsh-agent");
+  assert.equal(first.session, DSH_SESSION);
+  assert.equal(first.model, "magpie/auto/deepseek-v4.1-flash");
+  assert.equal(first.ts, DSH_PROMPT_AT);
+  assert.deepEqual(
+    [first.input, first.output, first.cacheRead, first.cacheWrite],
+    [100, 20, 300, 0],
+  );
+  assert.equal(store.state.providerLabels["dsh-pi"], "DeepSeek Harness");
+
+  writeFileSync(
+    file,
+    dshProjection({
+      input: 150,
+      output: 30,
+      cacheRead: 400,
+      cacheWrite: 10,
+      promptAt: DSH_PROMPT_AT + 1000,
+    }),
+  );
+  utimesSync(file, new Date(), new Date(Date.now() + 2000));
+  await collector.sync(dshPaseo);
+  assert.equal(store.events.length, 2);
+  const delta = store.events[1];
+  assert.deepEqual(
+    [delta.input, delta.output, delta.cacheRead, delta.cacheWrite],
+    [50, 10, 100, 10],
+  );
+
+  await collector.sync(dshPaseo);
+  assert.equal(store.events.length, 2);
+
+  const reopened = await UsageStore.open(join(root, "data"));
+  const again = new Collector(reopened, roots);
+  await again.sync(dshPaseo);
+  assert.equal(reopened.events.length, 2);
 });
