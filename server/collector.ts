@@ -1,13 +1,15 @@
 /// <reference types="node" />
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { readAppendedLines } from "./jsonl.ts";
 import { PARSERS, type ParserState } from "./parsers.ts";
 import {
-  SUPPORTED_PROVIDERS,
-  type LogProvider,
-  type LogRoots,
-} from "./paths.ts";
+  dshSessionId,
+  logProviderFor,
+  parseDshProjection,
+  type DshTotals,
+} from "./dsh.ts";
+import type { LineLogProvider, LogProvider, LogRoots } from "./paths.ts";
 import { buildSessionIndex, type SessionFile } from "./sessions.ts";
 import type { UsageStore } from "./store.ts";
 import type { AgentMeta, UsageEvent } from "./types.ts";
@@ -72,8 +74,10 @@ async function listAgents(paseo: Paseo): Promise<AgentMeta[]> {
   return agents;
 }
 
-function isLogProvider(provider: string): provider is LogProvider {
-  return (SUPPORTED_PROVIDERS as readonly string[]).includes(provider);
+function carryCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
 }
 
 function mergeMax(target: UsageEvent, next: UsageEvent): void {
@@ -160,7 +164,8 @@ export class Collector {
     for (const agent of Object.values(state.agents)) {
       if (!agent.sessionId) continue;
       expected += 1;
-      if (!isLogProvider(agent.provider)) {
+      const provider = logProviderFor(agent.provider);
+      if (!provider) {
         const key = `unsupported:${agent.provider}`;
         const entry = missing.get(key) ?? {
           provider: agent.provider,
@@ -171,14 +176,18 @@ export class Collector {
         missing.set(key, entry);
         continue;
       }
-      const files = index.find(agent.provider, agent.sessionId);
+      const session =
+        provider === "dsh"
+          ? (dshSessionId(agent.sessionId) ?? agent.sessionId)
+          : agent.sessionId;
+      const files = index.find(provider, session);
       if (files.length === 0) {
         withoutFiles.add(agent.id);
         continue;
       }
       found += 1;
       for (const file of files) {
-        targets.push({ agentId: agent.id, provider: agent.provider, file });
+        targets.push({ agentId: agent.id, provider, file });
       }
     }
     const recorded = this.store.hasEventsFor(withoutFiles);
@@ -199,7 +208,11 @@ export class Collector {
     }
 
     for (const target of targets) {
-      await this.ingest(target.agentId, target.provider, target.file);
+      if (target.provider === "dsh") {
+        await this.ingestDsh(target.agentId, target.file);
+      } else {
+        await this.ingest(target.agentId, target.provider, target.file);
+      }
     }
 
     this.coverage = {
@@ -214,7 +227,7 @@ export class Collector {
 
   private async ingest(
     agentId: string,
-    provider: LogProvider,
+    provider: LineLogProvider,
     file: SessionFile,
   ) {
     const { state } = this.store;
@@ -259,6 +272,84 @@ export class Collector {
       size: result.size,
       mtimeMs: result.mtimeMs,
       carry: parserState.carry,
+    };
+  }
+
+  // DSH rewrites its projection file with cumulative totals, so each sync
+  // records only the difference since the totals it already stored.
+  private async ingestDsh(agentId: string, file: SessionFile) {
+    const { state } = this.store;
+    const cursor = state.files[file.path];
+    let info;
+    try {
+      info = await stat(file.path);
+    } catch {
+      return;
+    }
+    if (
+      cursor &&
+      cursor.size === info.size &&
+      cursor.mtimeMs === info.mtimeMs
+    ) {
+      return;
+    }
+    const fallbackModel = state.agents[agentId]?.model ?? "unknown";
+    let totals: DshTotals | null = null;
+    try {
+      totals = parseDshProjection(
+        await readFile(file.path, "utf8"),
+        fallbackModel,
+        info.mtimeMs,
+      );
+    } catch {
+      totals = null;
+    }
+    const carry = cursor?.carry ?? {};
+    const previous = {
+      input: carryCount(carry.dshInput),
+      output: carryCount(carry.dshOutput),
+      cacheRead: carryCount(carry.dshCacheRead),
+      cacheWrite: carryCount(carry.dshCacheWrite),
+    };
+    if (totals) {
+      const delta = {
+        input: Math.max(0, totals.input - previous.input),
+        output: Math.max(0, totals.output - previous.output),
+        cacheRead: Math.max(0, totals.cacheRead - previous.cacheRead),
+        cacheWrite: Math.max(0, totals.cacheWrite - previous.cacheWrite),
+      };
+      if (delta.input + delta.output + delta.cacheRead + delta.cacheWrite > 0) {
+        await this.store.append([
+          {
+            key: `dsh:${file.session}:${info.mtimeMs}`,
+            ts: totals.ts,
+            agentId,
+            model: totals.model,
+            input: delta.input,
+            output: delta.output,
+            cacheRead: delta.cacheRead,
+            cacheWrite: delta.cacheWrite,
+            cacheWrite1h: 0,
+            reportedCost: null,
+            session: file.session,
+            native: false,
+          },
+        ]);
+      }
+    }
+    state.files[file.path] = {
+      offset: 0,
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      carry: totals
+        ? {
+            ...carry,
+            dshInput: totals.input,
+            dshOutput: totals.output,
+            dshCacheRead: totals.cacheRead,
+            dshCacheWrite: totals.cacheWrite,
+          }
+        : { ...carry },
     };
   }
 
