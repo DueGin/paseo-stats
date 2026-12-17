@@ -5,6 +5,7 @@ import { readAppendedLines } from "./jsonl.ts";
 import { PARSERS, type ParserState } from "./parsers.ts";
 import {
   dshSessionId,
+  dshSessionKey,
   logProviderFor,
   parseDshProjection,
   type DshTotals,
@@ -178,7 +179,7 @@ export class Collector {
       }
       const session =
         provider === "dsh"
-          ? (dshSessionId(agent.sessionId) ?? agent.sessionId)
+          ? dshSessionKey(dshSessionId(agent.sessionId) ?? agent.sessionId)
           : agent.sessionId;
       const files = index.find(provider, session);
       if (files.length === 0) {

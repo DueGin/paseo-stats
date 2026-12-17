@@ -1,10 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   dshSessionId,
+  dshSessionKey,
   logProviderFor,
   parseDshProjection,
 } from "../server/dsh.ts";
+import { indexDsh } from "../server/sessions.ts";
 
 const PROMPT_AT = Date.parse("2026-12-11T09:53:06.988Z");
 const FILE_AT = Date.parse("2026-12-11T10:00:00.000Z");
@@ -89,4 +94,26 @@ test("dsh: routes dsh-pi to the dsh reader and leaves others alone", () => {
   assert.equal(logProviderFor("dsh-pi"), "dsh");
   assert.equal(logProviderFor("claude"), "claude");
   assert.equal(logProviderFor("grok"), null);
+});
+
+test("dsh: matches projection files with and without the session- prefix", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-stats-dsh-"));
+  const bare = "0f283ced-d646-4439-ab62-8ee67ac1280d";
+  const prefixed = "189e6f50-867e-4728-8558-719b59d4f5ad";
+  writeFileSync(join(root, `${bare}.json`), "{}");
+  writeFileSync(join(root, `session-${prefixed}.json`), "{}");
+  writeFileSync(join(root, "notes.txt"), "");
+
+  const index = await indexDsh([root]);
+  for (const handle of [bare, `session-${bare}`]) {
+    const [file] = index.get(dshSessionKey(handle)) ?? [];
+    assert.equal(file?.path, join(root, `${bare}.json`));
+    assert.equal(file?.session, bare);
+  }
+  for (const handle of [prefixed, `session-${prefixed}`]) {
+    const [file] = index.get(dshSessionKey(handle)) ?? [];
+    assert.equal(file?.path, join(root, `session-${prefixed}.json`));
+    assert.equal(file?.session, `session-${prefixed}`);
+  }
+  assert.equal(index.size, 2);
 });
