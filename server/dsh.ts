@@ -24,6 +24,12 @@ export function logProviderFor(provider: string): LogProvider | null {
     : null;
 }
 
+// DSH has named projection files both `<uuid>.json` and
+// `session-<uuid>.json`, so lookups compare the id without that prefix.
+export function dshSessionKey(id: string): string {
+  return id.startsWith("session-") ? id.slice("session-".length) : id;
+}
+
 // Paseo stores a plugin provider's native session handle as
 // `plugin:{"version":1,"data":{"dshSessionId":"…"}}`.
 export function dshSessionId(sessionId: string): string | null {

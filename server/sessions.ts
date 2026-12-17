@@ -2,6 +2,7 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { dshSessionKey } from "./dsh.ts";
 import { readFirstLine } from "./jsonl.ts";
 import type { LogProvider, LogRoots } from "./paths.ts";
 
@@ -209,7 +210,8 @@ export async function indexKimi(
 }
 
 // <root>/<dsh session id>.json. DeepSeek Harness keeps one projection cache
-// file per session, keyed by its own session id. The file is rewritten in
+// file per session, keyed by its own session id (with or without a
+// `session-` prefix, depending on the DSH version). The file is rewritten in
 // place, so the collector re-reads it instead of tailing it.
 export async function indexDsh(
   roots: readonly string[],
@@ -219,7 +221,7 @@ export async function indexDsh(
     for (const entry of await list(root)) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       const session = entry.name.slice(0, -".json".length);
-      push(sessions, session, {
+      push(sessions, dshSessionKey(session), {
         path: join(root, entry.name),
         session,
         native: false,
